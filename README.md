@@ -18,6 +18,7 @@ Most subagent extensions ship with heavy abstractions: agent definition files, c
 - **Live progress**: See turn-by-turn updates as the subagent works
 - **Optional skills**: Preload capabilities via `--skill` flags
 - **Auto-spill**: Long tasks (>4000 chars) are automatically written to a temp file to avoid CLI limits
+- **Persistent transcripts**: Every subagent run is written to a JSONL transcript in the system temp directory for later inspection
 - **Clean result rendering**: Final output is clearly marked with a `✓ --- Result ---` separator
 - **No recursive nesting**: When running inside a subagent process, the tool automatically unregisters itself so subagents cannot spawn further subagents
 
@@ -62,6 +63,37 @@ Run a subagent with tools ["read", "grep", "find", "ls"] to review src/auth.ts
 ```
 
 You can also invoke multiple subagents in parallel by making separate tool calls in the same turn.
+
+## View Subagent Transcripts
+
+Every subagent run is recorded to a JSONL transcript. Use the `/show-subagent` command to browse and view them:
+
+```
+/show-subagent
+```
+
+This opens a selector listing recent runs (newest first). You can also jump directly to a transcript:
+
+```
+/show-subagent latest
+/show-subagent 2
+/show-subagent 2026-01-15T10-30-00
+/show-subagent /path/to/transcript.jsonl
+```
+
+Arguments may be:
+
+| Argument | Meaning |
+|----------|---------|
+| no argument | Open an interactive selector |
+| `latest` or `last` | Open the most recent transcript |
+| number | Open the transcript at that position in the selector (1-based) |
+| filename fragment | Match the start of the transcript filename or subagent ID |
+| path | Open a specific transcript file |
+
+Transcripts are stored in the system temp directory under `pi-subagent-lite-<uid>/transcripts/` (usually `/tmp/pi-subagent-lite-<uid>/transcripts/` on Linux and `/var/folders/.../pi-subagent-lite-<uid>/transcripts/` on macOS). Temporary files may be removed by the OS on reboot or by cleanup tools. Transcripts include the task, metadata, messages, tool calls, tool results, and the final status. The viewer opens in a multi-line editor you can scroll through; the full raw JSONL file is always available at the printed path.
+
+> **Privacy:** transcripts can contain prompts, model responses, tool arguments, command output, and file contents. Review them before sharing.
 
 ## Tool Parameters
 
