@@ -7,7 +7,7 @@ A minimal pi extension that delegates tasks to isolated subagent processes.
 Most subagent extensions ship with heavy abstractions: agent definition files, configurable models, working-directory overrides, and a kitchen sink of rarely-used parameters. **This one doesn't.**
 
 - **Zero setup**: Install via pi and use it in the next session. No agent directories to manage, no agent definitions to write.
-- **Minimal interface**: Only `task` and optional `skills`. We removed `model`, `cwd`, `agent`, and other parameters that add more confusion than value.
+- **Minimal interface**: Only `task`, optional `skills`, and optional `tools`. We removed `model`, `cwd`, `agent`, and other parameters that add more confusion than value.
 - **No agent definitions**: Unlike almost every other subagent tool, we don't use `~/.pi/agent/agents/*.md` or any custom agent discovery. If you need specialization, **reuse your existing pi skills** via the `skills` parameter.
 - **One focused system prompt**: Every subagent gets the same lean, task-oriented prompt designed for delegation and clear reporting.
 - **Transparent long-task handling**: Tasks longer than 4000 chars are automatically spilled to a temp file so they never hit CLI length limits.
@@ -55,6 +55,12 @@ With skills:
 Run a subagent with skills ["code-review"] to review src/auth.ts
 ```
 
+With restricted tools:
+
+```
+Run a subagent with tools ["read", "grep", "find", "ls"] to review src/auth.ts
+```
+
 You can also invoke multiple subagents in parallel by making separate tool calls in the same turn.
 
 ## Tool Parameters
@@ -63,6 +69,7 @@ You can also invoke multiple subagents in parallel by making separate tool calls
 |-----------|------|----------|-------------|
 | `task` | `string` | Yes | The task to delegate to the subagent |
 | `skills` | `string[]` | No | Optional skill paths or names to load via `--skill` |
+| `tools` | `string[]` | No | Optional tools to allow in the subagent via `--tools`. Plain names replace the default selection, so list every tool you want. Entries may also be `+name`/`-name` to add or remove tools from the default selection |
 
 ## License
 

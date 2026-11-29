@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added optional `tools` parameter to restrict the tools available to a subagent via `--tools`.
+
 ## 0.1.3
 
 - Added missing `pi` manifest to `package.json` so pi can auto-discover the extension when installed as a package.

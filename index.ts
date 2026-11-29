@@ -42,6 +42,7 @@ async function runSubagent(
 	cwd: string,
 	task: string,
 	skills: string[],
+	tools: string[],
 	signal?: AbortSignal,
 	onUpdate?: (result: AgentToolResult) => void,
 ): Promise<string> {
@@ -49,6 +50,10 @@ async function runSubagent(
 
 	for (const skill of skills) {
 		args.push("--skill", skill);
+	}
+
+	if (tools.length > 0) {
+		args.push("--tools", tools.join(","));
 	}
 
 	let tmpDir: string | null = null;
@@ -190,6 +195,12 @@ const SubagentParams = Type.Object({
 			description: "Optional startup skills to load into the subagent process",
 		}),
 	),
+	tools: Type.Optional(
+		Type.Array(Type.String({ description: "Tool name" }), {
+			description:
+				"Optional tools to allow in the subagent via --tools. Plain names replace the default tool selection, so list every tool you want. Entries may also be +name/-name to add/remove from the default selection.",
+		}),
+	),
 });
 
 export default function (pi: ExtensionAPI) {
@@ -200,7 +211,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "subagent",
 		label: "Subagent",
-		description: "Delegate tasks to fresh pi subagents with isolated context windows. You may invoke multiple subagents in parallel via separate tool calls. Each subagent returns a concise summary or report when its work is done. Optional startup skills can be preloaded.",
+		description: "Delegate tasks to fresh pi subagents with isolated context windows. You may invoke multiple subagents in parallel via separate tool calls. Each subagent returns a concise summary or report when its work is done. Optional startup skills can be preloaded, and the tools available to the subagent can be restricted.",
 		promptSnippet: "Delegate a task to an isolated subagent process",
 		promptGuidelines: [
 			"Delegate non-trivial, self-contained tasks to subagents so you can stay focused on the overall picture.",
@@ -209,7 +220,14 @@ export default function (pi: ExtensionAPI) {
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			try {
-				const output = await runSubagent(ctx.cwd, params.task, params.skills ?? [], signal, onUpdate);
+				const output = await runSubagent(
+					ctx.cwd,
+					params.task,
+					params.skills ?? [],
+					params.tools ?? [],
+					signal,
+					onUpdate,
+				);
 				return {
 					content: [{ type: "text", text: output || "(no output)" }],
 				};
@@ -227,6 +245,10 @@ export default function (pi: ExtensionAPI) {
 			const skillsArr = args.skills ?? [];
 			if (skillsArr.length > 0) {
 				text += ` ${theme.fg("accent", `+${skillsArr.length} skills`)}`;
+			}
+			const toolsArr = args.tools ?? [];
+			if (toolsArr.length > 0) {
+				text += ` ${theme.fg("accent", `tools: ${toolsArr.join(",")}`)}`;
 			}
 			return new Text(text, 0, 0);
 		},
