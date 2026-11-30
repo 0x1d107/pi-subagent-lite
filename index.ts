@@ -4,6 +4,11 @@
  * Delegates a task to a fresh pi process with an isolated context window.
  * Optionally loads startup skills via --skill flags and reports the subagent's
  * token usage and cost inline when it finishes.
+ *
+ * The result view keeps a short live transcript while the subagent runs; the
+ * finished result shows the tail of the transcript, and the expanded view
+ * (Ctrl+O) renders the full transcript: every tool call and assistant text
+ * block, plus the task, errors, and usage stats.
  */
 
 import { spawn } from "node:child_process";
@@ -11,11 +16,17 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Message } from "@mariozechner/pi-ai";
-import { type AgentToolResult, type ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import { Text } from "@mariozechner/pi-tui";
+import {
+	type AgentToolResult,
+	type ExtensionAPI,
+	getMarkdownTheme,
+} from "@mariozechner/pi-coding-agent";
+import { Container, Markdown, Spacer, Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 
 const MAX_TASK_ARG_LENGTH = 4000;
+const COLLAPSED_ITEM_COUNT = 10;
+const COLLAPSED_TEXT_LINES = 3;
 
 const MINIMAL_SYSTEM_PROMPT = `You are a subagent running in an isolated pi process with access to file system and shell tools.
 
@@ -49,18 +60,6 @@ interface UsageStats {
 	turns: number;
 }
 
-interface SubagentDetails {
-	usage: UsageStats;
-	model?: string;
-}
-
-interface SubagentResult {
-	output: string;
-	isError?: boolean;
-	usage: UsageStats;
-	model?: string;
-}
-
 function createUsageStats(): UsageStats {
 	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 };
 }
@@ -85,6 +84,130 @@ function formatUsageStats(usage: UsageStats, model?: string): string {
 	return parts.join(" ");
 }
 
+type ChildStatus = "running" | "completed" | "failed" | "aborted";
+
+type DisplayItem =
+	| { type: "text"; text: string }
+	| { type: "toolCall"; name: string; args: Record<string, any> };
+
+interface SubagentDetails {
+	task: string;
+	status: ChildStatus;
+	displayItems: DisplayItem[];
+	usage: UsageStats;
+	model?: string;
+	errorMessage?: string;
+	stderr?: string;
+}
+
+interface SubagentResult {
+	output: string;
+	isError?: boolean;
+	status: ChildStatus;
+	displayItems: DisplayItem[];
+	usage: UsageStats;
+	model?: string;
+	errorMessage?: string;
+	stderr?: string;
+}
+
+function shortenPath(p: string): string {
+	const home = os.homedir();
+	return p.startsWith(home) ? `~${p.slice(home.length)}` : p;
+}
+
+/** Format a `:start-end` line range for the read tool, mirroring pi's own renderer. */
+function formatReadLineRange(offset: unknown, limit: unknown): string {
+	if (offset == null && limit == null) return "";
+	const start = offset == null ? 1 : Number(offset);
+	if (!Number.isFinite(start)) return "";
+	if (limit == null) return `:${start}`;
+	const count = Number(limit);
+	if (!Number.isFinite(count)) return "";
+	const end = start + count - 1;
+	return `:${start}${end ? `-${end}` : ""}`;
+}
+
+function formatToolCall(
+	toolName: string,
+	args: Record<string, unknown>,
+	themeFg: (color: any, text: string) => string,
+): string {
+	switch (toolName) {
+		case "bash": {
+			const command = (args.command as string) || "...";
+			const preview = command.length > 60 ? `${command.slice(0, 60)}...` : command;
+			return themeFg("muted", "$ ") + themeFg("toolOutput", preview);
+		}
+		case "read": {
+			const rawPath = (args.file_path || args.path || "...") as string;
+			const lineRange = formatReadLineRange(args.offset, args.limit);
+			let text = themeFg("accent", shortenPath(rawPath));
+			if (lineRange) text += themeFg("warning", lineRange);
+			return themeFg("muted", "read ") + text;
+		}
+		case "write": {
+			const rawPath = (args.file_path || args.path || "...") as string;
+			const content = (args.content || "") as string;
+			const lines = content.split("\n").length;
+			let text = themeFg("muted", "write ") + themeFg("accent", shortenPath(rawPath));
+			if (lines > 1) text += themeFg("dim", ` (${lines} lines)`);
+			return text;
+		}
+		case "edit": {
+			const rawPath = (args.file_path || args.path || "...") as string;
+			return themeFg("muted", "edit ") + themeFg("accent", shortenPath(rawPath));
+		}
+		case "ls": {
+			const rawPath = (args.path || ".") as string;
+			return themeFg("muted", "ls ") + themeFg("accent", shortenPath(rawPath));
+		}
+		case "find": {
+			const pattern = (args.pattern || "*") as string;
+			const rawPath = (args.path || ".") as string;
+			return (
+				themeFg("muted", "find ") +
+				themeFg("accent", pattern) +
+				themeFg("dim", ` in ${shortenPath(rawPath)}`)
+			);
+		}
+		case "grep": {
+			const pattern = (args.pattern || "") as string;
+			const rawPath = (args.path || ".") as string;
+			return (
+				themeFg("muted", "grep ") +
+				themeFg("accent", `/${pattern}/`) +
+				themeFg("dim", ` in ${shortenPath(rawPath)}`)
+			);
+		}
+		default: {
+			const argsStr = JSON.stringify(args);
+			const preview = argsStr.length > 50 ? `${argsStr.slice(0, 50)}...` : argsStr;
+			return themeFg("accent", toolName) + themeFg("dim", ` ${preview}`);
+		}
+	}
+}
+
+/** Extract the displayable parts (assistant text and tool calls) of a message. */
+function appendDisplayItems(items: DisplayItem[], msg: Message): void {
+	if (msg.role !== "assistant") return;
+	for (const part of (msg as Message & { content: any[] }).content ?? []) {
+		if (part.type === "text" && part.text) items.push({ type: "text", text: part.text });
+		else if (part.type === "toolCall") {
+			items.push({ type: "toolCall", name: part.name, args: part.arguments ?? {} });
+		}
+	}
+}
+
+/** The final assistant text block, i.e. the subagent's report. */
+function getFinalOutput(items: DisplayItem[]): string {
+	for (let i = items.length - 1; i >= 0; i--) {
+		const item = items[i];
+		if (item.type === "text") return item.text;
+	}
+	return "";
+}
+
 async function runSubagent(
 	cwd: string,
 	task: string,
@@ -105,11 +228,12 @@ async function runSubagent(
 
 	const usage = createUsageStats();
 	let model: string | undefined;
+	const displayItems: DisplayItem[] = [];
 
 	const emitUpdate = (text: string) => {
 		onUpdate?.({
 			content: [{ type: "text", text }],
-			details: { usage, model },
+			details: { task, status: "running", displayItems, usage, model },
 		});
 	};
 
@@ -141,7 +265,6 @@ async function runSubagent(
 
 		let buffer = "";
 		let stderr = "";
-		const messages: Message[] = [];
 
 		let turnCount = 0;
 		const processLine = (line: string) => {
@@ -156,7 +279,7 @@ async function runSubagent(
 			if (event.type !== "message_end" || !event.message) return;
 
 			const msg = event.message as Message & { content: any[] };
-			messages.push(msg);
+			appendDisplayItems(displayItems, msg);
 
 			if (msg.role !== "assistant") return;
 
@@ -234,31 +357,44 @@ async function runSubagent(
 		});
 
 		if (signal?.aborted) {
-			return { output: "Subagent aborted", isError: true, usage, model };
+			return {
+				output: "Subagent aborted",
+				isError: true,
+				status: "aborted",
+				displayItems,
+				usage,
+				model,
+				errorMessage: "Subagent aborted",
+			};
 		}
 
 		if (exitCode !== 0) {
-			const message = stderr || `Subagent exited with code ${exitCode}`;
-			return { output: message, isError: true, usage, model };
+			const reason = stderr.trim() || `Subagent exited with code ${exitCode}`;
+			const finalText = getFinalOutput(displayItems);
+			return {
+				output: finalText ? `${reason}\n\n${finalText}` : reason,
+				isError: true,
+				status: "failed",
+				displayItems,
+				usage,
+				model,
+				errorMessage: reason,
+				stderr: stderr.trim() || undefined,
+			};
 		}
 
-		let output = "";
-		for (let i = messages.length - 1; i >= 0; i--) {
-			const msg = messages[i];
-			if (msg.role === "assistant") {
-				for (const part of msg.content) {
-					if (part.type === "text") {
-						output = part.text ?? "";
-						break;
-					}
-				}
-				if (output) break;
-			}
-		}
-
-		return { output, usage, model };
+		return { output: getFinalOutput(displayItems), status: "completed", displayItems, usage, model };
 	} catch (err: any) {
-		return { output: err?.message ?? String(err), isError: true, usage, model };
+		const message = err?.message ?? String(err);
+		return {
+			output: message,
+			isError: true,
+			status: "failed",
+			displayItems,
+			usage,
+			model,
+			errorMessage: message,
+		};
 	} finally {
 		if (tmpDir) {
 			try {
@@ -312,7 +448,15 @@ export default function (pi: ExtensionAPI) {
 			return {
 				content: [{ type: "text", text: result.output || "(no output)" }],
 				isError: result.isError,
-				details: { usage: result.usage, model: result.model },
+				details: {
+					task: params.task,
+					status: result.status,
+					displayItems: result.displayItems,
+					usage: result.usage,
+					model: result.model,
+					errorMessage: result.errorMessage,
+					stderr: result.stderr,
+				},
 			};
 		},
 
@@ -335,15 +479,91 @@ export default function (pi: ExtensionAPI) {
 			const details = result.details as SubagentDetails | undefined;
 			const usageStr = details ? formatUsageStats(details.usage, details.model) : "";
 
-			if (options.isPartial) {
+			// Live progress while the subagent is still running: the collapsed view keeps
+			// the turn-by-turn summary, the expanded view shows the transcript so far.
+			const hasTranscript = Boolean(details && Array.isArray(details.displayItems));
+			if (options.isPartial && !(options.expanded && hasTranscript)) {
 				let text = theme.fg("muted", output || "Subagent running...");
+				if (hasTranscript && details && details.displayItems.length > 0) {
+					text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
+				}
 				if (usageStr) text += `\n${theme.fg("dim", usageStr)}`;
 				return new Text(text, 0, 0);
 			}
 
-			const marker = result.isError ? theme.fg("error", "✗ ") : theme.fg("success", "✓ ");
-			const separator = theme.fg("muted", "--- Result ---");
-			let text = `${marker}${separator}\n${output}`;
+			// Fallback for results recorded before transcripts were captured.
+			if (!details || !Array.isArray(details.displayItems)) {
+				const marker = result.isError ? theme.fg("error", "✗ ") : theme.fg("success", "✓ ");
+				const separator = theme.fg("muted", "--- Result ---");
+				let text = `${marker}${separator}\n${output}`;
+				if (usageStr) text += `\n${theme.fg("dim", usageStr)}`;
+				return new Text(text, 0, 0);
+			}
+
+			const items = details.displayItems;
+			const isError = Boolean(result.isError);
+			let header = `${isError ? theme.fg("error", "✗") : theme.fg("success", "✓")} ${theme.fg("toolTitle", theme.bold("subagent"))}`;
+			if (isError) header += ` ${theme.fg("error", `[${details.status}]`)}`;
+			else if (details.status !== "completed") header += ` ${theme.fg("warning", `[${details.status}]`)}`;
+
+			// Expanded (Ctrl+O): the full transcript, task, errors, and usage.
+			if (options.expanded) {
+				const mdTheme = getMarkdownTheme();
+				const container = new Container();
+				container.addChild(new Text(header, 0, 0));
+				if (details.errorMessage) {
+					container.addChild(new Text(theme.fg("error", `Error: ${details.errorMessage}`), 0, 0));
+				}
+				if (details.stderr?.trim()) {
+					container.addChild(new Text(theme.fg("error", `stderr: ${details.stderr.trim()}`), 0, 0));
+				}
+				container.addChild(new Spacer(1));
+				container.addChild(new Text(theme.fg("muted", "─── Task ───"), 0, 0));
+				container.addChild(new Text(theme.fg("dim", details.task), 0, 0));
+				container.addChild(new Spacer(1));
+				container.addChild(new Text(theme.fg("muted", "─── Transcript ───"), 0, 0));
+				if (items.length === 0) {
+					const emptyText =
+						options.isPartial && !result.isError ? "(running...)" : "(no output)";
+					container.addChild(new Text(theme.fg("muted", emptyText), 0, 0));
+				} else {
+					items.forEach((item, index) => {
+						if (item.type === "toolCall") {
+							const call =
+								theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme));
+							container.addChild(new Text(call, 0, 0));
+						} else {
+							if (index > 0) container.addChild(new Spacer(1));
+							container.addChild(new Markdown(item.text.trim(), 0, 0, mdTheme));
+						}
+					});
+				}
+				if (usageStr) {
+					container.addChild(new Spacer(1));
+					container.addChild(new Text(theme.fg("dim", usageStr), 0, 0));
+				}
+				return container;
+			}
+
+			// Collapsed: the tail of the transcript.
+			let text = header;
+			if (details.errorMessage) text += `\n${theme.fg("error", `Error: ${details.errorMessage}`)}`;
+			if (items.length === 0) {
+				text += `\n${theme.fg("muted", "(no output)")}`;
+			} else {
+				const skipped = items.length - COLLAPSED_ITEM_COUNT;
+				if (skipped > 0) text += `\n${theme.fg("muted", `... ${skipped} earlier items`)}`;
+				for (const item of items.slice(-COLLAPSED_ITEM_COUNT)) {
+					if (item.type === "toolCall") {
+						const call = theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme));
+						text += `\n${call}`;
+					} else {
+						const preview = item.text.split("\n").slice(0, COLLAPSED_TEXT_LINES).join("\n");
+						text += `\n${theme.fg("toolOutput", preview)}`;
+					}
+				}
+				text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
+			}
 			if (usageStr) text += `\n${theme.fg("dim", usageStr)}`;
 			return new Text(text, 0, 0);
 		},

@@ -92,4 +92,7 @@ declare module "@mariozechner/pi-coding-agent" {
 			renderResult?: (result: AgentToolResult, options: ToolRenderResultOptions, theme: any, context: ToolRenderContext) => import("@mariozechner/pi-tui").Component;
 		}): void;
 	}
+
+	/** Markdown element styles for the active pi theme. */
+	export function getMarkdownTheme(): import("@mariozechner/pi-tui").MarkdownTheme;
 }

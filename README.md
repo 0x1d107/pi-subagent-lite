@@ -18,8 +18,8 @@ Most subagent extensions ship with heavy abstractions: agent definition files, c
 - **Live progress**: See turn-by-turn updates as the subagent works
 - **Optional skills**: Preload capabilities via `--skill` flags
 - **Auto-spill**: Long tasks (>4000 chars) are automatically written to a temp file to avoid CLI limits
+- **Full transcript view**: The finished result shows the tail of the subagent's transcript (formatted tool calls plus assistant text); press Ctrl+O to expand and see the entire transcript — task, every tool call, every text block, errors, and usage
 - **Usage summary**: Each result shows the subagent's turns, tokens, cache usage, cost, context size, and model
-- **Clean result rendering**: Final output is clearly marked with a `✓ --- Result ---` separator
 - **No recursive nesting**: When running inside a subagent process, the tool automatically unregisters itself so subagents cannot spawn further subagents
 
 ## Installation
@@ -69,6 +69,13 @@ Each finished subagent shows a usage summary beneath its result, for example:
 ```
 3 turns ↑12.4k ↓1.2k R8.0k $0.0042 ctx:18k claude-sonnet-4-5
 ```
+
+### Result views
+
+While the subagent runs, the result shows turn-by-turn progress. Once it finishes:
+
+- **Collapsed**: a status line (`✓ subagent`) followed by the tail of the transcript — up to the last 10 items, with tool calls rendered as one-liners (`$ grep -rn ...`, `read path:1-40`) and assistant text previewed to the first 3 lines.
+- **Expanded (`Ctrl+O`)**: the full transcript in order — the assigned task, every tool call, every assistant text block rendered as Markdown, plus any error/stderr details and the usage summary.
 
 ## Tool Parameters
 
