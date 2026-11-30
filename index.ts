@@ -36,6 +36,12 @@ function getTranscriptDir(): string {
 	return path.join(os.tmpdir(), `pi-subagent-lite${uid}`, "transcripts");
 }
 
+function preview(text: string): string {
+	const singleLine = text.replace(/\s+/g, " ").trim();
+	if (singleLine.length <= MAX_HEADER_TASK_PREVIEW) return singleLine;
+	return `${singleLine.slice(0, MAX_HEADER_TASK_PREVIEW - 3)}...`;
+}
+
 function formatDate(value: string | number | undefined, format: 'local' | 'iso'): string {
 	if (value === undefined || value === null) return "unknown";
 	const date = new Date(value);
