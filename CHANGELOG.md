@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Added persistent JSONL transcripts for subagent runs under the system temp directory (`pi-subagent-lite-<uid>/transcripts/`).
-- Added the `/show-subagent` command to browse and view subagent transcripts (supports `latest`, an index, a filename fragment, or a path).
+- Removed the `/show-subagent` command and persistent JSONL transcripts.
+- Subagent results now display token usage and cost (turns, input/output tokens, cache reads/writes, cost, context size, and model), matching the usage display from pi's subagent example.
 - Added optional `tools` parameter to restrict the tools available to a subagent via `--tools`.
 
 ## 0.1.3
